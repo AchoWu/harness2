@@ -72,6 +72,11 @@ Keep `gcloud` on `PATH` for these Vertex configurations, including the key-file
 route: the installation check runs
 `gcloud auth application-default print-access-token`.
 
+### Hunyuan models
+
+`hunyuan/<model>` executor and improver models reach a Hunyuan gateway through
+the local `harness2-hunyuan` proxy; see [HUNYUAN.md](HUNYUAN.md) (in Chinese).
+
 ## Benchmark installation
 
 Install only the benchmark you intend to run:

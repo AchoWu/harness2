@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import urllib.request
 
 from . import config
 from .install import PATCHES, missing_runners
@@ -76,6 +77,19 @@ def check(adapter, *, judge=False) -> list[str]:
     if not (config.OPENCODE_DIR / "node_modules").is_dir():
         errors.append(f"OpenCode dependencies missing; run harness2-setup {bench}")
 
+    if config.hunyuan_models() or (
+        judge and bench == "jb" and config.JB_JUDGE_API_BASE.startswith(config.HUNYUAN_BASE_URL)
+    ):
+        health = config.HUNYUAN_BASE_URL.removesuffix("/v1") + "/health"
+        try:
+            with urllib.request.urlopen(health, timeout=5) as r:
+                json.load(r)
+        except (OSError, ValueError):
+            errors.append(
+                f"Hunyuan proxy not reachable at {health}; start harness2-hunyuan in another "
+                "session (docs/HUNYUAN.md)"
+            )
+
     if any(
         m.startswith("google-vertex") for m in (config.SOLVER_MODEL_OC, config.IMPROVER_MODEL)
     ) or (judge and (bench == "wb" or config.JUDGE_MODEL.startswith(("claude", "gemini")))):
@@ -92,6 +106,16 @@ def check(adapter, *, judge=False) -> list[str]:
             [config.LAB_PYTHON, "-c", "import evaluation.scoring; import google.auth, anthropic"],
             cwd=repo,
         )
+        lab_judges = ("vertex/", "claude", "gemini", "gpt", "o1", "o3", "o4", "o5", "mistral")
+        if (
+            judge
+            and config.JUDGE_MODEL
+            and not config.LAB_JUDGE_MODEL.lower().startswith(lab_judges)
+        ):
+            errors.append(
+                f"LAB's judge cannot serve {config.JUDGE_MODEL!r}; use a Claude, Gemini, GPT "
+                "or Mistral judge model"
+            )
     elif bench == "jb" and judge:
         probe(
             "JobBench document and judge dependencies",

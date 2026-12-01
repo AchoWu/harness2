@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from collections.abc import Iterable, Mapping
@@ -101,6 +102,50 @@ SOLVER_MODEL_OC = env("HARNESS2_SOLVER_MODEL", "")
 SOLVER_MODEL_CX = env("HARNESS2_CODEX_MODEL", SOLVER_MODEL_OC.split("/", 1)[-1])
 IMPROVER_MODEL = env("HARNESS2_IMPROVER_MODEL", SOLVER_MODEL_OC)
 JUDGE_MODEL = env("HARNESS2_JUDGE_MODEL", "")
+
+# Hunyuan models (`hunyuan/<id>`) reach their gateway through the local harness2-hunyuan
+# proxy, which adds the gateway headers; OpenCode learns the provider from
+# OPENCODE_CONFIG_CONTENT, which every OpenCode child process inherits. See docs/HUNYUAN.md.
+HUNYUAN_PROVIDER = "hunyuan"
+HUNYUAN_URL = env("HARNESS2_HUNYUAN_URL", "")
+HUNYUAN_KEY = env("HARNESS2_HUNYUAN_KEY", "")
+HUNYUAN_PORT = env_int("HARNESS2_HUNYUAN_PORT", 8765)
+HUNYUAN_BASE_URL = f"http://127.0.0.1:{HUNYUAN_PORT}/v1"
+HUNYUAN_CONTEXT = env_int("HARNESS2_HUNYUAN_CONTEXT", 180_000)
+HUNYUAN_OUTPUT = env_int("HARNESS2_HUNYUAN_OUTPUT", 32_000)
+
+
+def hunyuan_models() -> list[str]:
+    """Bare IDs of the executor and improver models served by the hunyuan provider."""
+    prefix = HUNYUAN_PROVIDER + "/"
+    return sorted(
+        {m.removeprefix(prefix) for m in (SOLVER_MODEL_OC, IMPROVER_MODEL) if m.startswith(prefix)}
+        - {""}
+    )
+
+
+def hunyuan_opencode_config(models: Iterable[str]) -> dict:
+    """The OpenCode provider block that points `hunyuan/<id>` at the local proxy."""
+    limit = {"context": HUNYUAN_CONTEXT, "output": HUNYUAN_OUTPUT}
+    return {
+        "provider": {
+            HUNYUAN_PROVIDER: {
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "Hunyuan",
+                "options": {"baseURL": HUNYUAN_BASE_URL},
+                "models": {
+                    m: {"name": m, "reasoning": True, "tool_call": True, "limit": limit}
+                    for m in models
+                },
+            }
+        }
+    }
+
+
+if hunyuan_models():
+    os.environ.setdefault(
+        "OPENCODE_CONFIG_CONTENT", json.dumps(hunyuan_opencode_config(hunyuan_models()))
+    )
 
 DEPENDENCY_PINS = {
     "job-bench-eval": "fa03a17f9ff662f136798a274e10011c3aa00fd0",
@@ -195,6 +240,7 @@ SCRUB_ENV = frozenset(
         "HARNESS2_JUDGE_API_KEY",
         "HARNESS2_BRIDGE_KEY",
         "HARNESS2_CODEX_API_KEY",
+        "HARNESS2_HUNYUAN_KEY",
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_BASE_URL",
