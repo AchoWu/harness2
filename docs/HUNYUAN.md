@@ -47,30 +47,33 @@ HARNESS2_JUDGE_API_KEY=local
 
 ## 运行
 
-新增的 `harness2-hunyuan` 命令要重新安装一次才会出现：
+填好 `.env` 后，一条命令完成安装、启动转发服务和就绪检查：
 
 ```bash
-conda activate harness2 && bash requirements.sh     # 或 uv pip install -e '.[render]'
+conda activate harness2 && bash requirements.sh     # 默认 JobBench；其他基准：bash requirements.sh lab
 ```
 
-在另一个会话中启动转发服务，跑实验期间保持运行：
+`requirements.sh` 依次执行：
+
+1. 检查 conda 环境、Python 版本、`.env` 和 git；
+2. 安装本项目（会注册 `harness2-hunyuan` 等命令）和 `harness2-setup` 需要的 uv、Node.js；
+3. 运行 `harness2-setup <基准>`；
+4. 在后台启动 `harness2-hunyuan`，日志写到 `hunyuan.log`；
+5. 运行 `harness2-check --bench <基准>`。
+
+脚本可以重复运行：已完成的安装步骤会跳过，转发服务会重启，以加载最新的代码和 `.env`。
+端口被其他服务占用时，脚本会停下并提示怎么换端口。停止转发服务：`pkill -f harness2-hunyuan`。
+
+检查通过后按正常流程运行：
 
 ```bash
-harness2-hunyuan                    # 或者：nohup harness2-hunyuan > hunyuan.log 2>&1 &
-```
-
-然后按正常流程运行。`harness2-check` 会确认转发服务能访问：
-
-```bash
-harness2-setup jb
-harness2-check --bench jb
 harness2 --bench jb --k 1 --mode parallel --max-tasks 1 --only-domains <领域> --dry-run
 harness2 --bench jb --k 1 --mode parallel --max-tasks 1 --only-domains <领域>
 harness2-judge  --bench jb --k 1 --mode parallel
 harness2-report --bench jb --k 1 --mode parallel
 ```
 
-转发服务会在终端里为每个请求打印一行日志；连不上网关时会打印原因，并给调用方返回 502。
+转发服务会为每个请求在 `hunyuan.log` 里写一行日志；连不上网关时会写明原因，并给调用方返回 502。
 
 ## 实现原理
 

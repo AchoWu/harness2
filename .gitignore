@@ -11,6 +11,7 @@ __pycache__/
 
 # Run outputs (the HARNESS2_RUNS_DIR default).
 /runs/
+/hunyuan.log
 
 # Checkouts, runtimes and data downloaded by harness2-setup.
 /dependencies/*

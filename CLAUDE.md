@@ -42,7 +42,7 @@ harness2-report --bench lab --k 1 --mode parallel
 
 ### 混元模型（本 fork 新增）
 
-模型 ID 以 `hunyuan/` 开头时（如 `HARNESS2_SOLVER_MODEL=hunyuan/hy4-flash`），请求经过本地转发服务 `harness2-hunyuan`（`harness2/cli/hunyuan.py`）发往混元网关。转发服务会补上网关需要的 `llm-prx-key` / `llm-prx-model` 请求头，运行实验前要先在另一个会话里启动它。`config.py` 在导入时把 OpenCode 的提供商配置写进 `OPENCODE_CONFIG_CONTENT`，所有 OpenCode 子进程都会继承。支持执行器（OpenCode）、改进器和 JobBench 评分；不支持 Codex、WorkBuddy 和 LAB 评分。详见 `docs/HUNYUAN.md`。
+模型 ID 以 `hunyuan/` 开头时（如 `HARNESS2_SOLVER_MODEL=hunyuan/hy4-flash`），请求经过本地转发服务 `harness2-hunyuan`（`harness2/cli/hunyuan.py`）发往混元网关。转发服务会补上网关需要的 `llm-prx-key` / `llm-prx-model` 请求头，运行实验前必须在后台运行（默认端口 8766）。`bash requirements.sh [jb|lab|wb]` 会一次完成安装、`harness2-setup`、（重新）启动转发服务和 `harness2-check`。`config.py` 在导入时把 OpenCode 的提供商配置写进 `OPENCODE_CONFIG_CONTENT`，所有 OpenCode 子进程都会继承。支持执行器（OpenCode）、改进器和 JobBench 评分；不支持 Codex、WorkBuddy 和 LAB 评分。详见 `docs/HUNYUAN.md`。
 
 ## 架构
 
