@@ -50,7 +50,7 @@ HARNESS2_JUDGE_API_KEY=local
 新增的 `harness2-hunyuan` 命令要重新安装一次才会出现：
 
 ```bash
-pip install -r requirements.txt     # 或 uv pip install -e '.[render]'
+conda activate harness2 && bash requirements.sh     # 或 uv pip install -e '.[render]'
 ```
 
 在另一个会话中启动转发服务，跑实验期间保持运行：

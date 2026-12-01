@@ -1,8 +1,0 @@
-# pip install -r requirements.txt   （需要 Python 3.12 或 3.13）
-#
-# 以可编辑模式安装本项目及 render 依赖，同时注册 harness2、harness2-demo 等命令。
-# 版本约束以 pyproject.toml 为准，这里不重复列出。
--e .[render]
-
-# 使用 Codex 执行器（harness2-bridge）时，取消下一行注释：
-# -e .[render,bridge]
