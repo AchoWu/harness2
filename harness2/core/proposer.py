@@ -282,11 +282,14 @@ class Proposer:
         ]
         if self.spec.effort:
             cmd += ["--variant", self.spec.effort]
+        # `opencode run` appends a non-TTY stdin to the prompt; an inherited one may be
+        # unreadable (GNU nohup leaves it write-only, which fails the read with EBADF).
         p = subprocess.run(
             cmd,
             cwd=cwd,
             env=env,
             text=True,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=wall,
