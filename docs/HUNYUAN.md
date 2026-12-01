@@ -31,7 +31,7 @@ HARNESS2_IMPROVER_MODEL=hunyuan/hy4-flash
 
 # JobBench 评分也走转发服务；API key 填任意非空值即可，转发服务不会使用它
 HARNESS2_JUDGE_MODEL=hy4-flash
-HARNESS2_JUDGE_BASE_URL=http://127.0.0.1:8765/v1
+HARNESS2_JUDGE_BASE_URL=http://127.0.0.1:8766/v1
 HARNESS2_JUDGE_API_KEY=local
 ```
 
@@ -41,7 +41,7 @@ HARNESS2_JUDGE_API_KEY=local
 
 | 变量 | 默认值 | 作用 |
 |---|---|---|
-| `HARNESS2_HUNYUAN_PORT` | `8765` | 转发服务监听的本地端口；改了之后 `HARNESS2_JUDGE_BASE_URL` 也要一起改 |
+| `HARNESS2_HUNYUAN_PORT` | `8766` | 转发服务监听的本地端口；改了之后 `HARNESS2_JUDGE_BASE_URL` 也要一起改 |
 | `HARNESS2_HUNYUAN_CONTEXT` | `180000` | 告诉 OpenCode 的上下文上限，快到上限时 OpenCode 会自动压缩上下文 |
 | `HARNESS2_HUNYUAN_OUTPUT` | `32000` | 单次请求的输出 token 上限 |
 
