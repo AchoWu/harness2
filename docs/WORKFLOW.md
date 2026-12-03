@@ -1,7 +1,10 @@
 # 进化流程：论文与代码对照
 
 本文结合论文 *Harness²: Recursive Agent Harnessing for an Open World*（arXiv:2610.14224）
-和本仓库代码，说明一次运行中 harness 是怎样被改进、经验是怎样积累的，并给出一个小例子。
+和本仓库代码，说明一次运行中 harness 是怎样被改进、经验是怎样积累的。第 6 节是一次真实运行的
+完整记录（JobBench `bookkeeping_accounting_and_auditing_clerks`，k=2，并行模式，执行器、改进器和
+评分模型都是混元 hy4-flash）。
+
 文中的行号对应提交 `90bd4d7`，代码改动后可能有偏移，以函数名为准。
 
 ## 1. 两层递归
@@ -16,6 +19,9 @@
 **每个任务都从同一个初始 harness H0 出发**（[`schedule.py:671`](../harness2/core/schedule.py#L671)
 读取 `adapter.base_harness()`），不会继承上一个任务的 harness。能跨任务传递的只有经验库：
 改进器可以读、可以复制其中的组件，但必须用当前任务的证据重新核实。
+
+> 实测：两个任务的 `harnesses/base/` 完全相同（4 个 always-on 文件共 643 字符，内容只有占位注释，
+> 另有 4 个 README 占位符），任务 2 并没有从任务 1 的结果开始。
 
 ## 2. 调度：从一次运行到一个任务
 
@@ -63,6 +69,9 @@ run_sweep                       多个领域并发
 | 执行最终结果 | 每个组合结果跑 1 次 | [`recursion.py:447`](../harness2/core/recursion.py#L447) | k 个最终候选 |
 | 预算校验 | R = 4k，P = 3k | [`recursion.py:459`](../harness2/core/recursion.py#L459)，[`ledger.py:26`](../harness2/core/ledger.py#L26)、[`:31`](../harness2/core/ledger.py#L31)、[`:89`](../harness2/core/ledger.py#L89) | |
 
+> 实测（k=2）：`summary.json` 的 `ledger` 记录为 `R=8, expected_R=8, P=6, expected_P=6`，rollout
+> 顺序为 `base1, base2, inv1, dom1, inv2, dom2, agg1, agg2`。
+
 ### 3.2 顺序模式（论文 §2.2.2 Sequential Recursion）
 
 [`recursion.py:463`](../harness2/core/recursion.py#L463) `run_sequential`，主循环在 [`recursion.py:489`](../harness2/core/recursion.py#L489)：
@@ -78,25 +87,34 @@ run_sweep                       多个领域并发
 
 提案、组合都走 [`recursion.py:141`](../harness2/core/recursion.py#L141) `_run_stage`：
 
-1. **构建证据目录**：[`context.py:105`](../harness2/core/context.py#L105) `build`。证据都以文件形式提供，不会为了塞进 prompt 而截断：
+1. **构建证据目录**：[`context.py:105`](../harness2/core/context.py#L105) `build`，落盘在
+   `<task>/context/<label>/`。证据都以文件形式提供，不会为了塞进 prompt 而截断：
 
    ```
-   context/task.md                  任务原文
-   context/rollouts/<label>.md      完整轨迹
-   context/deliverables/<label>.md  交付物
-   context/harness/                 待编辑的 c1..c8 树
-   context/library/INDEX.md         同领域之前任务的条目
-   context/pool/<label>/            候选 harness 及其 rollout（组合、选择时）
-   MISSION.md                       任务说明
+   task.md                  任务原文
+   source/                  任务输入文件（如 bank_statement_dec2024.csv）
+   rollouts/<label>.md      完整轨迹（实测每条 1,265–1,885 行）
+   deliverables/<label>.md  交付物
+   harness/                 待编辑的 c1..c8 树
+   library/                 同领域之前任务的条目（库为空时整个目录不存在）
+   pool/<label>/            候选 harness、harness.diff、rollout.md、produced.md（仅组合阶段）
+   decisions/<label>.md     各提案会话的 notes（仅组合阶段）
    ```
 
-   `MISSION.md` 由 [`context.py:521`](../harness2/core/context.py#L521) `mission` 生成。
+   `MISSION.md` 由 [`context.py:521`](../harness2/core/context.py#L521) `mission` 生成，在会话工作区里
+   写入（[`proposer.py:245`](../harness2/core/proposer.py#L245)），不保存在 `context/<label>/` 下；
+   完整的 mission、回复和元数据保存在审计目录 `runs/<bench>/adapt/_audit/<namespace>/`
+   （[`run_sweep.py:151`](../harness2/cli/run_sweep.py#L151)）。库目录只有在至少有一条
+   `EXPERIENCE.md` 时才会交给会话（[`library.py:79`](../harness2/core/library.py#L79) `context_dir`，
+   复制在 [`context.py:164`](../harness2/core/context.py#L164)）。
 2. **调用改进器会话**：[`recursion.py:189`](../harness2/core/recursion.py#L189)，即 [`proposer.py:117`](../harness2/core/proposer.py#L117) `Proposer.call`。通道有两种：OpenCode（[`proposer.py:244`](../harness2/core/proposer.py#L244)）和 Claude CLI（[`proposer.py:201`](../harness2/core/proposer.py#L201)）。会话直接修改 `context/harness/` 里的文件，改完的磁盘内容就是提案，没改动的文件自动继承。
 3. **校验**：[`recursion.py:114`](../harness2/core/recursion.py#L114) `_accept_tree`。依次执行：
    - 通用校验 [`tree.py:336`](../harness2/core/tree.py#L336) `validate`，包括 skill 触发句（[`tree.py:267`](../harness2/core/tree.py#L267)）、脚本引用（[`tree.py:317`](../harness2/core/tree.py#L317)）、插件 hook（[`tree.py:216`](../harness2/core/tree.py#L216)）；
    - 基准自己的 `adapter.validate_tree`（[`spec.py:242`](../harness2/core/spec.py#L242)）；
    - 检查树中没有评分痕迹（[`context.py:493`](../harness2/core/context.py#L493)）。
 4. **重试与回退**：总共尝试 `STAGE_ATTEMPTS = 2` 次（[`recursion.py:36`](../harness2/core/recursion.py#L36)）。校验报错会原样附在下一次的 mission 后面；如果仍然失败，就沿用 `fallback`（并行模式是 base，顺序模式是当前检查点），并记录这次回退。
+
+> 实测：两个任务的 12 个阶段全部 `attempts: 1`，`fell_back` 和 `kept_base` 都为空，没有触发重试。
 
 所有 prompt 都在 [`core/prompts.py`](../harness2/core/prompts.py)：
 
@@ -121,88 +139,168 @@ run_sweep                       多个领域并发
 **反思**（论文 §2.3）
 
 - [`selection.py:402`](../harness2/core/selection.py#L402) `reflect_adoption`：把所有候选、base harness、组合决策和 `adoption.json` 放进 `reflection/` 目录，再做一次泄漏检查（[`:444`](../harness2/core/selection.py#L444)–[`445`](../harness2/core/selection.py#L445)）。
-- [`selection.py:454`](../harness2/core/selection.py#L454) `_distil` 让改进器对每个修改过的组件输出 `<edits>` 判定，并输出最多一条 `<experience>`（cue / lesson / evidence / confidence）。
+  其中 `context/harness/` 是**被采纳的** harness，`base_harness/` 是 H0。
+- [`selection.py:454`](../harness2/core/selection.py#L454) `_distil` 把整个目录复制成 `<目录>.experience`（[`:477`](../harness2/core/selection.py#L477)）交给会话，让改进器对每个修改过的组件输出 `<edits>` 判定，并输出最多一条 `<experience>`（cue / lesson / evidence / confidence）。`<edits>` 写回原目录的 `edits.md`。
+
+> 注意：反思目录 `pool/<label>/harness.diff` 是相对 `context/harness/`（即被采纳的 harness）计算的
+> （[`context.py:306`](../harness2/core/context.py#L306)），不是相对 H0。所以被采纳候选自己的 diff
+> 一定为空。实测任务 2 的反思器据此写出"agg1 carried no edits at all (empty harness.diff)"，这句话的
+> 意思是"agg1 与自己相同"，而不是"agg1 没改 H0"。prompt 要求对比的是 `base_harness/`。
 
 **入库**
 
-- [`schedule.py:608`](../harness2/core/schedule.py#L608)：只有当反思给出了完整的 cue、lesson、evidence 时（[`library.py:43`](../harness2/core/library.py#L43) `has_experience`）才写入经验库。反思器回复 `NO_ENTRY` 时，这个任务不留条目。
+- [`schedule.py:608`](../harness2/core/schedule.py#L608)：只有当解析出的 cue、lesson、evidence 都**非空**时（[`selection.py:500`](../harness2/core/selection.py#L500)，[`library.py:43`](../harness2/core/library.py#L43) `has_experience`）才写入经验库。反思器回复 `NO_ENTRY`、没有 `<experience>` 块或会话失败时，这个任务不留条目。
 - [`library.py:106`](../harness2/core/library.py#L106) `add` 保存被采纳的完整 harness 树和 `EXPERIENCE.md`，然后调用 [`library.py:154`](../harness2/core/library.py#L154) `rebuild_index` 重建 `INDEX.md`。
+
+> 实测发现的问题：检查只看"非空"，不看内容。任务 1 的反思器（hy4-flash）把 Prompt 6 输出格式里的
+> 占位文本原样抄了回来——`cue: <the shape of situation this applies to>`、
+> `lesson: <the transferable operation, naming the component>` 等——这些字符串非空，于是通过检查。
+> 结果任务 1 的条目被写进了库：harness 树是真实的 agg1，但 `EXPERIENCE.md` 的"What each edit did"
+> 和"Transferable lesson"两节全是模板占位符，`INDEX.md` 里的 cue 也是占位符。任务 2 的反思正常。
+> 用较弱的模型做改进器时，这种情况值得在代码里拦截（例如拒绝形如 `<...>` 的字段值）。
 
 ## 5. 评分（独立于方法）
 
-`harness2-judge`（[`cli/judge.py:158`](../harness2/cli/judge.py#L158)）在运行结束后读取每个任务的 selection 记录，**只给被选中的那份交付物打分**。方法代码从不导入 [`core/judge.py`](../harness2/core/judge.py)，`RunView`（[`spec.py:177`](../harness2/core/spec.py#L177)）不带分数；面向改进器的文本中禁止出现评分相关词汇（[`spec.py:121`](../harness2/core/spec.py#L121)），答案文件由各基准的 `leak_globs` 隐藏（如 [`jobbench.py:518`](../harness2/benchmarks/jobbench.py#L518)），构建证据目录时也会检查（[`context.py:399`](../harness2/core/context.py#L399)）。评分失败记为 `None`，不计入分母。
+`harness2-judge`（[`cli/judge.py:158`](../harness2/cli/judge.py#L158)）在运行结束后读取每个任务的 selection 记录，**只给被选中的那份交付物打分**，结果写到命名空间目录下的 `judged.json`。方法代码从不导入 [`core/judge.py`](../harness2/core/judge.py)，`RunView`（[`spec.py:177`](../harness2/core/spec.py#L177)）不带分数；面向改进器的文本中禁止出现评分相关词汇（[`spec.py:121`](../harness2/core/spec.py#L121)），答案文件由各基准的 `leak_globs` 隐藏（如 [`jobbench.py:518`](../harness2/benchmarks/jobbench.py#L518)），构建证据目录时也会检查（[`context.py:399`](../harness2/core/context.py#L399)）。评分失败记为 `None`，不计入分母。
 
-## 6. 例子：JobBench 一个领域、两个任务、k=2 并行
+## 6. 实测例子：JobBench bookkeeping 领域，两个任务，k=2 并行
 
-命令：
-
-```bash
-harness2 --bench jb --k 2 --mode parallel --only-domains producers --max-tasks 2
-```
-
-命名空间为 `jb-oc-agg2`。假设任务顺序是 `t1` → `t2`。
-
-### 任务 t1（经验库为空）
-
-**① 参考执行**（`schedule.py:673`）：用 H0 跑 `base1`、`base2`。
-
-- `base1`：写出了预算备忘录，但没把排期表和预算表对账，有两个数字对不上。
-- `base2`：同样没对账，而且写完 xlsx 后没有重新打开，有个公式单元格显示为空。
-
-**② Propose**（`recursion.py:379`）：4 个会话并行，读同一份 `context/`。
-
-- `inv1`（管怎么干活）：新增 `scripts/verify_outputs.py` 重新打开输出文件、检查公式值，并在 `guardrails.md` 加一句"交付前必须运行它"。
-- `dom1`（管领域知识）：新增 `skills/budget_reconcile/SKILL.md`，说明排期、场地、人工、预算几张表怎么对账。但它忘了写触发句，`tree.validate` 报错说 skill 没有被 always-on 文本引用。第二次尝试补上
-  ``When reconciling budget files, load the `budget_reconcile` skill.`` 后通过。
-- `inv2`：只改了 `tool_descriptions/tool_guidance.md`，说明怎么读带千分位的数字。
-- `dom2`：认为证据不足，回复 `KEEP_BASE`。
-
-**③ Probe**（`recursion.py:404`）：4 个候选各跑一次。`inv1` 的 rollout 确实重新打开了文件，发现了空单元格；`dom1` 的数字对上了，但漏了一节。
-
-**④ Compose**（`recursion.py:419`）：`agg1`、`agg2` 互相看不到对方，各自读 `context/pool/` 里的 4 个候选。
-
-- `agg1` 合并了 `inv1` 和 `dom1`，notes 中写道：
-  `kept -> verify_outputs.py -> base1/base2 都没有重新打开输出（2/2）`
-- `agg2` 只采用了 `dom1`。
-- 两个组合结果各跑一次（`recursion.py:447`）。
-
-到这里 rollout 共 2 + 4 + 2 = **8 = 4k**，改进会话共 4 + 2 = **6 = 3k**。
-
-**⑤ 选择**（`selection.py:268`）：`agg1`、`agg2` 的交付物被匿名成 A/B 并打乱顺序。选择器依次比较交付完整性、形状是否符合要求、能否对照源材料核实、内部一致性等，最终选中 `agg1` 的输出。
-
-**⑥ 反思与入库**（`selection.py:402`，`schedule.py:608`）：
-
-```
-<edits>
-component: scripts/verify_outputs.py
-candidates: inv1, agg1
-change: 新增脚本，重新打开 xlsx 并检查公式值
-observed: inv1 的 rollout 发现了 base1/base2 都漏掉的空公式单元格
-verdict: helped
-...
-</edits>
-<experience>
-cue: 交付物是由多个输入文件汇总出的数字表格
-lesson: 在 scripts/ 中提供一个重新打开输出、检查公式值的脚本，并在 guardrails 中要求交付前运行
-evidence: verify_outputs.py 一行；inv1 与 base1/base2 的对比
-confidence: medium，只有一次 rollout
-</experience>
-```
-
-`Library.add` 写入 `<library>/agg/producers/harnesses/t1/`（harness 树和 `EXPERIENCE.md`），并重建 `INDEX.md`。
-
-### 任务 t2
-
-- `run_domain` 先调用 `retain([t1])`（`schedule.py:769`），经验库里只有 t1 的条目。
-- t2 **仍从 H0 开始**，但 `context/library/INDEX.md` 列出了 t1。`inv1` 读到这条经验后，可以把 `verify_outputs.py` 复制进 `context/harness/`。t1 中的具体工作区事实（列映射、阈值等）在 t2 里只能当作假设，需要用 t2 的轨迹重新核实。
-- 后续流程与 t1 相同。
-
-### 运行结束后
+### 6.1 运行配置与磁盘布局
 
 ```bash
-harness2-judge  --bench jb --k 2 --mode parallel   # 只给被选中的交付物打分
-harness2-report --bench jb --k 2 --mode parallel
+HARNESS2_RUNS_DIR=.../runs/case-bkk \
+harness2 --bench jb --k 2 --mode parallel \
+  --only-domains bookkeeping_accounting_and_auditing_clerks
 ```
+
+`config.json` 记录：执行器 `hunyuan/hy4-flash`，改进器 `hunyuan/hy4-flash`，评分 `hy4-flash`
+（经转发服务 `http://127.0.0.1:8766/v1`），`seed: null`，任务顺序 task1 → task2。
+
+```
+runs/case-bkk/jb/
+├─ adapt/jb-oc-agg2/                       命名空间（runs_root_for = <runs>/jb/adapt）
+│  ├─ config.json                          本次运行的模型与任务选择，阻止不兼容的续跑
+│  ├─ judged.json                          harness2-judge 的输出
+│  └─ bookkeeping_accounting_and_auditing_clerks__task1/   任务目录（"/" 换成 "__"）
+│     ├─ summary.json                      各阶段、账本、选择、经验的完整记录
+│     ├─ harnesses/{base,inv1,dom1,inv2,dom2,agg1,agg2}/   每个阶段的 c1..c8 树
+│     ├─ context/{inv1,dom1,inv2,dom2,agg1,agg2}/          每个改进会话看到的证据目录
+│     ├─ selection/agg2/                   选择器的目录：task.md、source/、candidates/A.md、B.md、selection.json
+│     └─ reflection/agg2/ 与 agg2.experience/   反思的证据目录及交给会话的副本；edits.md、adoption.json
+├─ dataset/<domain>/<task>/model_output/<ns>__<domain>__<task>__<label>/   每次 rollout 的输出
+└─ library/jb/k2-oc/agg/bookkeeping_accounting_and_auditing_clerks/        经验库（模式 agg）
+   ├─ INDEX.md
+   └─ harnesses/<task>/{harness/, EXPERIENCE.md}
+```
+
+`selection/agg2`、`reflection/agg2` 中的 `agg2` 是"模式 agg + k=2"（`f"{mode}{k}"`），不是阶段标签
+`agg2`。经验库根目录由 [`cli/_common.py`](../harness2/cli/_common.py) `library_root_for` 和
+[`library.py:215`](../harness2/core/library.py#L215) `root_for` 拼成 `<runs>/library/<bench>/k<k>-<substrate>/<mode>/<domain>/`，
+所以路径里会出现两次 `jb`。
+
+### 6.2 任务 1（经验库为空）
+
+任务：Meridian Digital Solutions 的 Q1 2024 银行对账、差异调查，并根据 2024 年 IRS Schedule C 出报税
+材料。工作目录里有总账、银行流水、科目表；AP 子账模板和 Schedule C PDF 需要从外部获取。
+
+**① 参考执行**：`base1`、`base2` 都用 H0 跑完（轨迹分别 1,874 行和 1,885 行）。提案者在轨迹里找到的
+问题包括：两次都用 `webfetch(format=text)` 抓 IRS 的 PDF，把大段原始 PDF 字节灌进上下文；
+`base2` 只试了一个错误的 ExcelX 域名，拿到 503 后就宣布 AP 子账拿不到；`base1` 写公式时没存缓存值，
+重新打开时关键单元格是空的；两次都直到运行后期才第一次写出交付物。
+
+**② Propose**：4 个会话都是一次通过校验。
+
+| 阶段 | 编辑（据 notes） | 树大小 |
+|---|---|---|
+| `inv1` | `guardrails.md` 3 条规则（外部源要先找到再说找不到、写入前核对控制总数、交付前用独立读取器复核）；`tool_guidance.md` 4 条（不要 text 模式抓 PDF、确认表格年份版本、遇 403 换浏览器 UA、openpyxl 缓存值） | 2,375 字符 |
+| `dom1` | `systemprompt.md` 一行领域框架 + 4 个 skill 触发句；`LongTermMEMORY.md` 7 条通用记账事实；4 个 skill：`source-of-truth-triage`、`bank-reconciliation`、`vendor-payment-audit`、`schedule-c-mapping` | 10,587 字符 |
+| `inv2` | `systemprompt.md` 四步流程；`guardrails.md` 5 条规则；新增 `scripts/verify_outputs.py` | 8,917 字符 |
+| `dom2` | `guardrails.md` 6 个触发句；`LongTermMEMORY.md`；6 个 skill（含 `authoritative-source-acquisition`、`incomplete-ledger-reconciliation`、`vendor-ap-audit`、`reconciliation-workpaper-qc`） | 18,892 字符 |
+
+**③ Probe**：4 个候选各跑一次。
+
+**④ Compose**：`agg1`、`agg2` 互不可见，各自读 `pool/` 里 4 个候选及其轨迹，notes 按
+`kept|revised|dropped -> 编辑 -> 证据` 的格式逐条记录决定。
+
+- `agg1`（22,428 字符）：把 6 个触发句统一放进 `guardrails.md`，合并 dom1/dom2 的 skill 为 6 个
+  （`source-of-truth-triage` 由 dom1 和 dom2 合并），`tool_guidance.md` 只保留 3 条工具机制，
+  不保留 `verify_outputs.py`。
+- `agg2`（18,287 字符）：保留 inv2 的 `scripts/verify_outputs.py`，去掉 `authoritative-source-acquisition`。
+- 两者的 `similarity.mean_line_jaccard = 0.038`，几乎是两份完全不同的 harness。
+
+`agg1` 最终的 `guardrails.md`：
+
+```
+When a supplied ledger conflicts with the task premise or another record, ..., load the `source-of-truth-triage` skill.
+When reconciling a bank statement to the general ledger cash balance ..., load the `bank-reconciliation` skill.
+When auditing vendor bank withdrawals against an accounts-payable subledger ..., load the `vendor-payment-audit` skill.
+When mapping general-ledger expenses to IRS Schedule C lines ..., load the `schedule-c-mapping` skill.
+When the task names an external source that is not in the working folder, load the `authoritative-source-acquisition` skill.
+Before finalizing reconciliation, audit or tax deliverables, load the `reconciliation-workpaper-qc` skill.
+```
+
+**⑤ 选择**：`id_map = {A: agg2, B: agg1}`，选 B（即 `agg1`）。理由摘录：B 的银行滚动余额、调整分录、
+双边调节表、Schedule C 跨文件都能对上；A 有跨文件不一致（如 line 26 的 51,000 与 CSV 的 56,861.39）、
+Schedule C 用了收付实现制，并留有未解析的 "see EXC-..." 引用。
+
+**⑥ 反思与入库**：反思器（hy4-flash）把 `<edits>` 和 `<experience>` 都写成了模板占位符（见第 4 节
+的"实测发现的问题"）。因为字段非空，`Library.add` 仍然写入了条目：`harnesses/…task1/harness/` 是真实的
+agg1 树（6 个 skill，3,333 字符 always-on 文本），`EXPERIENCE.md` 只有"Why this was chosen"一节有真实内容。
+
+### 6.3 任务 2（经验库里有任务 1）
+
+任务：Greenfield Landscaping 2024 年 12 月月结——银行与现金簿双边对账、差异清单、AP 调节、Schedule C
+映射等，五个 sheet 的工作簿。与任务 1 是同一职业、同一类工作，但公司、期间、文件都不同。
+
+- `run_domain` 先 `retain([task1])`，库里只有任务 1 的条目；每个改进会话的 `context/<label>/library/`
+  下都能看到它。任务 2 仍从 H0 开始（`harnesses/base/` 与任务 1 相同）。
+- **经验库被实际复用了**。按文本相似度把任务 2 各候选与库里任务 1 的 harness 对比：
+
+  | 候选 | 6 个 skill 与库中同名 skill 的相似度 | 说明 |
+  |---|---|---|
+  | `dom1` | 0.93–1.00 | notes 原话："copied from the adopted task1 harness in context/library, whose experience record says it won on cross-file ties, AJEs, two-sided bridge, USD aging and Schedule C." |
+  | `dom2` | 0.88–1.00 | 同样复制了 6 个 skill，再按本任务轨迹改写部分步骤 |
+  | `inv1` / `inv2` | 无 skill | INV 只管流程和工具，各自只写了约 2,000 字符的 guardrails 和 tool guidance，没有复制库里的组件 |
+
+  复用时也按本任务证据做了核实和修改，例如 `agg1` 的 `bank-reconciliation` 合并了 dom1 的"从第一行推
+  期初余额"和 dom2 的"重复扣款 = 一笔费用 + 一笔应收""未解释差额只披露、不入账"。
+- **Compose**：`agg1`（27,224 字符）与 `agg2`（26,279 字符）都保留了 6 个 skill，`mean_line_jaccard = 0.634`，
+  比任务 1 的 0.038 高得多——两个独立的组合会话都以同一个库条目为起点，结果趋同。
+- **选择**：`id_map = {A: agg1, B: agg2}`（与任务 1 的顺序相反，说明匿名 ID 确实打乱了），选 A（`agg1`）。
+  理由：A 把银行余额和现金簿余额都调到同一个真实余额 $34,189.38，分录自平衡、没有倒挤；B 自己写明
+  "does NOT tie"，留下 $9,907.45 差额，还把 $567 的贷款本金记成了 Schedule C line 16b 利息。
+- **反思**：这次正常。`edits.md` 对 10 个组件逐一给出判定，其中 7 个是 `confounded`（同一候选同时改了多个
+  组件，无法归因），1 个 `helped`，2 个 `no observed effect`。唯一 `helped` 的是 `tool_guidance.md` 中
+  "不要 text 模式 webfetch PDF"这条规则，依据是 8 次 rollout 的一致对比：有这条规则（或加载了携带它的
+  skill）的 5 次（agg1、agg2、inv1、inv2、dom1）都没有用 text 模式抓 PDF，没有的 3 次（base1、base2、dom2）都把原始 PDF 字节灌进了上下文。
+  据此写出的经验：
+
+  ```
+  cue:    任务点名了一个不在工作目录里的二进制来源（官方表格、法规或手册 PDF）
+  lesson: 在 tool_guidance.md 保留"不要 webfetch PDF/二进制 URL；下载到本地、用本地库解析、核对发行方/年份/版本"，
+          并在 guardrails.md 保留加载 authoritative-source-acquisition skill 的触发句；两处不要同时删掉
+  confidence: high（仅限这条窄规则）
+  ```
+
+  这正是论文 Prompt 6 所要求的风格：宁可标 `confounded`，也不编造归因；只把有执行对比支撑的窄规则写成经验。
+
+### 6.4 结果
+
+| | 任务 1 | 任务 2 |
+|---|---|---|
+| 账本 R / P | 8 / 6 | 8 / 6 |
+| 回退 / 保持 base | 0 / 0 | 0 / 0 |
+| 采纳 | `agg1` | `agg1` |
+| 采纳的 harness | 6 个 skill，22,428 字符 | 6 个 skill，27,224 字符 |
+| 经验条目 | 写入，但经验内容是占位符 | 写入，内容正常 |
+| 评分（`judged.json`） | 34 / 88 = 38.6% | 6 / 52 = 11.5% |
+
+- 评分模型与执行器、改进器都是 hy4-flash，分数只能作参考，不能和论文结果直接比较；只有两道题，也
+  不能据此判断任务 2 是否因为经验库变好或变差（两道题难度不同，且没有对照组）。
+- 所有 `usd` 都是 0：OpenCode 不知道混元的价格（见 [HUNYUAN.md](HUNYUAN.md)）。
+
+想要看出经验库的作用，需要对同一组任务再跑一次不带经验库的对照（论文表 3 的 "w/o library"），
+或者跑更长的任务流。
 
 ## 7. 其他配置下的差异
 
