@@ -29,6 +29,14 @@ from functools import lru_cache
 from pathlib import Path
 
 Tree = dict[str, str]
+#  它实际上是一个字典：
+# - Key：文件相对路径。
+# - Value：文件内容。
+# tree = {
+#     "AGENTS.md": "You are a helpful assistant.",
+#     "skills/search/SKILL.md": "---\nname: search\n...",
+#     "scripts/search.py": "def search(): ...",
+# }
 
 
 RESERVED_SCRIPTS = frozenset({"read_doc.py", "pack.py", "unpack.py"})
@@ -39,7 +47,32 @@ _NAME = r"[a-z0-9][a-z0-9_\-]*"
 
 @dataclass(frozen=True)
 class SurfaceSpec:
-    """The editable surface of one agent framework: paths, caps and per-surface rules."""
+    """
+    The editable surface of one agent framework: paths, caps and per-surface rules.
+    描述某一个 Agent Framework 的文件结构、修改权限和校验规则。
+    例如，不同框架可能有不同的文件布局：
+    配置	作用
+    name	框架名称
+    always_on	始终加载的文件
+    always_on_max	始终加载内容的最大字符数
+    skill_dir	Skill 文件存放目录
+    skill_name_rule	Skill 名称校验规则
+    autotrigger_file	自动添加 Skill 触发描述的位置
+    subagent_requires_mode	Subagent 是否必须声明 mode
+    plugin_dir	Plugin 存放目录
+    hooks_file	Hooks 配置文件
+    hook_events	允许的 Hook 事件
+    compile_skill_scripts	是否检查 Skill 内 Python 脚本语法
+    stubs	需要保留的 README 等占位文件
+
+    这里有一个重要设计：
+
+    SurfaceSpec 使用 frozen=True，意味着实例创建之后不能修改配置。
+
+    这样可以保证不同 Framework 的规则在一次执行过程中保持稳定。
+
+    设计思想：框架之间的差异通过配置表达，通用逻辑只实现一份。
+    """
 
     name: str
     always_on: tuple[str, ...]
@@ -62,6 +95,16 @@ class SurfaceSpec:
 
 @lru_cache(maxsize=8)
 def _res(surface_name: str, skill_dir: str, plugin_dir: str | None) -> dict[str, re.Pattern]:
+    """
+    为指定的 Agent Framework 生成一组正则表达式，用来识别不同类型的文件。
+    正则名称	匹配路径	含义
+    skill	skills/search/SKILL.md	Skill 主文件
+    skill_script	skills/search/scripts/run.py	Skill 内部脚本
+    subagent	sub_agents/research/AGENT.md	Subagent 配置
+    script	scripts/run.py	Harness 全局脚本
+    script_ref	python scripts/run.py	代码中调用脚本的引用
+    plugin	plugins/search.ts	Plugin 文件（如果配置了 plugin_dir）
+    """
     sd = re.escape(skill_dir)
     out = {
         "skill": re.compile(rf"{sd}/({_NAME})/SKILL\.md"),
@@ -80,7 +123,10 @@ def _rx(surface: SurfaceSpec) -> dict[str, re.Pattern]:
 
 
 def normalize_rel(rel: str) -> str:
-    """Normalise a relative path, rejecting escapes before it is joined to a directory."""
+    """
+    Normalise a relative path, rejecting escapes before it is joined to a directory.
+    规范化相对路径，并防止路径穿越攻击。
+    """
     r = str(rel).strip().replace("\\", "/")
     if r.startswith("/") or ".." in r.split("/"):
         raise ValueError(f"path escapes the harness: {rel!r}")
@@ -90,7 +136,22 @@ def normalize_rel(rel: str) -> str:
 
 
 def is_allowed(surface: SurfaceSpec, rel: str) -> bool:
-    """Whether this path is on the editable surface. A predicate: it never raises."""
+    """
+    Whether this path is on the editable surface. A predicate: it never raises.
+    判断一个文件是否属于当前 Framework 允许修改的范围。
+
+    判断逻辑：
+    1. 先规范化路径。
+    2. 检查是否属于 always_on。
+    3. 检查是否属于 Hooks 文件。
+    4. 检查是否匹配 Skill 路径。
+    5. 检查是否匹配 Skill 内部脚本路径。
+    6. 检查是否匹配 Subagent 路径。
+    7. 检查是否匹配全局 Python 脚本路径。
+    8. 检查是否匹配 Plugin 路径。
+
+    只有符合预先定义规则的文件才允许被修改。
+    """
     try:
         rel = normalize_rel(rel)
     except ValueError:
@@ -111,16 +172,25 @@ def is_allowed(surface: SurfaceSpec, rel: str) -> bool:
 
 
 def skill_names(surface: SurfaceSpec, tree: Tree) -> list[str]:
+    """
+    从文件树中提取所有 Skill 名称。
+    """
     rx = _rx(surface)["skill"]
     return sorted({m.group(1) for rel in tree if (m := rx.fullmatch(rel))})
 
 
 def subagent_names(surface: SurfaceSpec, tree: Tree) -> list[str]:
+    """
+    从文件树中提取所有 Subagent 名称。
+    """
     rx = _rx(surface)["subagent"]
     return sorted({m.group(1) for rel in tree if (m := rx.fullmatch(rel))})
 
 
 def _stub_paths(surface: SurfaceSpec) -> frozenset[str]:
+    """
+    提取 SurfaceSpec 中定义的占位文件路径。
+    """
     return frozenset(rel for rel, _ in surface.stubs)
 
 
@@ -128,6 +198,28 @@ def read_tree(surface: SurfaceSpec, d: Path | str, *, rejected: list[str] | None
     """rel -> content for every file on the editable surface, README stubs excluded.
 
     Pass `rejected` to collect paths that exist on disk but are off the surface.
+
+    从磁盘读取 Harness，并将所有允许修改的文件转换成 Tree。
+    例如，磁盘上的目录：
+    harness/
+    ├── AGENTS.md
+    ├── README.md
+    ├── skills/
+    │   ├── search/
+    │   │   └── SKILL.md
+    │   └── coding/
+    │       └── SKILL.md
+    ├── scripts/
+    │   └── run.py
+    └── config.yaml
+    最终可能得到：
+    {
+        "AGENTS.md": "...",
+        "skills/search/SKILL.md": "...",
+        "skills/coding/SKILL.md": "...",
+        "scripts/run.py": "..."
+    }
+    README.md 被排除，config.yaml 因为不在白名单中也被排除。
     """
     d = Path(d)
     out: Tree = {}
@@ -149,6 +241,9 @@ def read_tree(surface: SurfaceSpec, d: Path | str, *, rejected: list[str] | None
 
 
 def is_tree(surface: SurfaceSpec, d: Path | str) -> bool:
+    """
+    判断指定目录是否是一个有效的 Harness 目录。
+    """
     d = Path(d)
     return d.is_dir() and any((d / a).is_file() for a in surface.always_on)
 
@@ -157,6 +252,8 @@ def write_tree(surface: SurfaceSpec, tree: Tree, dest: Path | str, *, stubs: boo
     """Materialise an exact editable tree, with always-on files and optional stubs present.
 
     Files outside the editable surface are preserved; editable files already there are not.
+
+    将 Tree 写入磁盘，重新构建一个 Harness 文件树。实现了 Agent 修改结果的落盘。
     """
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
@@ -186,6 +283,9 @@ def write_tree(surface: SurfaceSpec, tree: Tree, dest: Path | str, *, stubs: boo
 
 
 def always_on_text(surface: SurfaceSpec, tree: Tree) -> str:
+    """
+    把所有 always_on 文件的内容拼接起来。
+    """
     return "\n\n".join(tree.get(a, "") for a in surface.always_on)
 
 
@@ -193,6 +293,7 @@ def autotrigger(surface: SurfaceSpec, tree: Tree, *, always_on_max: int | None =
     """Give every skill a trigger line in always-on text; return the names repaired.
 
     A line that would push the body over the always-on cap is skipped instead.
+    自动为没有被提及的 Skill 添加触发描述，让 Agent 知道什么时候应该调用这些 Skill。
     """
     cap = surface.always_on_max if always_on_max is None else always_on_max
     body = always_on_text(surface, tree)
@@ -216,6 +317,8 @@ def autotrigger(surface: SurfaceSpec, tree: Tree, *, always_on_max: int | None =
 def check_hooks(surface: SurfaceSpec, src: str, errs: list[str]) -> None:
     """Validate the hooks file against the schema the framework dispatches; a malformed one
     never fires rather than erroring, so the shape is enforced where the proposer sees it.
+
+    检查 Agent Framework 的 Hooks 配置文件是否合法。
     """
     hf = surface.hooks_file
     try:
@@ -252,7 +355,9 @@ def check_hooks(surface: SurfaceSpec, src: str, errs: list[str]) -> None:
 
 
 def _py_compiles(rel: str, src: str, errs: list[str]) -> None:
-
+    """
+    检查 Python 脚本是否存在语法错误。
+    """
     try:
         compile(src, rel, "exec")
     except (SyntaxError, ValueError) as exc:
@@ -391,6 +496,26 @@ def validate(
 
 
 def diff_summary(surface: SurfaceSpec, before: Tree, after: Tree) -> dict:
+    """
+    比较修改前后的两个 Harness 文件树。
+    原始 Tree：
+    before = {
+    "AGENTS.md": "You are an assistant.",
+    "scripts/a.py": "print(1)"
+    }
+    修改后：
+    after = {
+    "AGENTS.md": "You are a helpful assistant.",
+    "skills/search/SKILL.md": "..."
+    }
+    返回
+    {
+    "added": ["skills/search/SKILL.md"],
+    "removed": ["scripts/a.py"],
+    "modified": ["AGENTS.md"],
+    "always_on_char_delta": 8
+    }
+    """
     added = sorted(set(after) - set(before))
     removed = sorted(set(before) - set(after))
     modified = sorted(rel for rel in set(before) & set(after) if before[rel] != after[rel])
@@ -405,7 +530,9 @@ def diff_summary(surface: SurfaceSpec, before: Tree, after: Tree) -> dict:
 
 
 def diversity(trees: dict[str, Tree]) -> dict:
-    """Pairwise line-Jaccard over candidate trees, so collapse to one body is visible."""
+    """Pairwise line-Jaccard over candidate trees, so collapse to one body is visible.
+    使用文本层面的多样性代理指标衡量多个候选 Harness 之间的差异程度，主要用于检测候选方案是否发生了模式坍缩（Candidate Collapse）。
+    """
     names = sorted(trees)
     if len(names) < 2:
         return {"n": len(names), "n_distinct": len(names), "mean_line_jaccard": 1.0}

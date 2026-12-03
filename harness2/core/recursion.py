@@ -40,7 +40,25 @@ PHASE_WIDTH = config.PHASE_WIDTH
 
 @dataclass
 class Stage:
-    """An improvement stage, including retries, its harness, and decision notes."""
+    """
+    An improvement stage, including retries, its harness, and decision notes.
+    字段	含义
+    label	阶段名称，例如 inv1、dom1、agg1、c1
+    dim	改进维度，例如 INV、DOM、AGG
+    tree	改进后的 Harness 文件树
+    kept_base	是否没有改变原始 Harness
+    fell_back	是否因为失败而回退到原 Harness
+    error	错误信息
+    usd	该阶段消耗的费用
+    attempts	实际 Proposer 调用次数或尝试次数
+    cached	是否所有调用都命中缓存
+    notes	Proposer 给出的改进说明
+    execution_failed	Proposer 调用是否发生执行级失败
+
+    这里要区分：
+    - kept_base=True：Proposer 正常返回，但没有实际修改 Harness。
+    - fell_back=True：Proposer 修改失败或产物无效，程序使用 fallback Harness。
+    """
 
     label: str
     dim: str
@@ -58,6 +76,19 @@ class Stage:
 
 @dataclass
 class ModeResult:
+    """
+    字段	含义
+    mode	agg 或 seq
+    task_id	当前任务 ID
+    k	改进轮数/聚合数量
+    stages	所有改进阶段
+    trees	每个 Stage 对应的 Harness
+    rollouts	每个 Harness 的执行结果
+    finals	最终 Harness 的标签
+    ledger	实验记录
+    similarity	最终 Harness 之间的多样性
+    errors	整体错误
+    """
     mode: str
     task_id: str
     k: int
@@ -82,6 +113,10 @@ class ModeResult:
         return [s.label for s in self.stages if s.fell_back]
 
     def to_dict(self) -> dict:
+        """
+        将整个实验结果转成 Python 字典，方便后续写入 JSON/JSONL。
+        其中会记录每个 Stage 的成本、调用次数、错误、改进说明，以及最终多样性和 Ledger 信息。
+        """
         return {
             "mode": self.mode,
             "task_id": self.task_id,
@@ -118,7 +153,10 @@ def _accept_tree(
     fallback: harness_tree.Tree,
     label: str,
 ) -> tuple[bool, str]:
-    """Repair then validate a proposed tree: (kept_base, "") if accepted, else the error."""
+    """
+    Repair then validate a proposed tree: (kept_base, "") if accepted, else the error.
+    检查 Proposer 提交的新 Harness 是否可以接受。决定 Proposer 提出的 Harness 修改是否真正进入后续实验。
+    """
     triggered = harness_tree.autotrigger(surface, new)
     if triggered:
         print(f"  [{label}] auto-triggered skill(s): {', '.join(triggered)}", flush=True)
@@ -154,10 +192,22 @@ def _run_stage(
     pool: Sequence[tuple[str, Path, RunView | None]] = (),
     decisions: dict[str, str] | None = None,
 ) -> Stage:
-    """Build evidence, propose an edit, and retry an invalid proposal once."""
+    """
+    Build evidence, propose an edit, and retry an invalid proposal once.
+    执行一次完整的 Harness 改进任务。
+    收集证据 → 构建上下文 → 让 LLM 修改 Harness → 检查结果 → 失败重试 → 返回 Stage。
+    """
     surface = adapter.substrate.surface()
 
     try:
+        # 把已有信息组织成 Proposer 可以理解的上下文。
+        # 包括：
+        # - 当前任务信息。
+        # - 历史 Rollout。
+        # - 当前 Harness。
+        # - 其他候选 Harness。
+        # - Skill Library。
+        # - 历史改进决策。
         tree = context.build(
             ctx_dir / label,
             adapter,
@@ -168,6 +218,7 @@ def _run_stage(
             pool=pool,
             decisions=decisions,
         )
+        # 根据任务目标构建具体的 Prompt
         mission = context.mission(tree, job=job)
     except Exception as exc:
         return Stage(
@@ -185,6 +236,7 @@ def _run_stage(
     all_cached = True
     execution_failed = False
     for attempt in range(1, STAGE_ATTEMPTS + 1):
+        # 允许 STAGE_ATTEMPTS 次 Stage 级尝试。
         try:
             reply = prop.call(
                 mission
@@ -210,6 +262,7 @@ def _run_stage(
         spent_calls += 0 if reply.cached else max(1, reply.attempts)
         all_cached = all_cached and reply.cached
 
+        # 检查返回内容
         if reply.workspace is None:
             err = (
                 "the harness directory did not come back from the session; edit the files "
@@ -233,6 +286,7 @@ def _run_stage(
             harness_tree.write_tree(surface, new, tree.root / "harness")
             continue
 
+        # 验证 Harness
         kept, err = _accept_tree(surface, adapter, new, fallback, label)
         if err:
             harness_tree.write_tree(surface, new, tree.root / "harness")
@@ -249,6 +303,7 @@ def _run_stage(
             notes=notes.group(1).strip() if notes else reply.text.strip(),
         )
 
+    # 返回 Stage
     return Stage(
         label=label,
         dim=dim,
@@ -263,7 +318,10 @@ def _run_stage(
 
 
 def _record_sessions(ledger: Ledger, stages: Sequence[Stage]) -> None:
-    """Record stages in stable order after their concurrent phase finishes."""
+    """
+    Record stages in stable order after their concurrent phase finishes.
+    把一批 Stage 的 Proposer 调用信息记录到 Ledger。
+    """
     for stage in stages:
         ledger.session(stage.label, stage.usd, cached=stage.cached, attempts=stage.attempts)
 
@@ -279,7 +337,10 @@ def _roll(
     *,
     record: bool = True,
 ) -> RunView:
-    """Materialise a harness and roll it once. A dead rollout is recorded, never raised."""
+    """
+    Materialise a harness and roll it once. A dead rollout is recorded, never raised.
+    使用指定 Harness 执行一次 Benchmark 任务。Rollout 失败也会被记录，而不会直接终止整个 AGG / SEQ 实验。
+    """
     hdir = None
     if tree is not None:
         hdir = harness_tree.write_tree(
@@ -321,10 +382,18 @@ def _roll_many(
     *,
     width: int,
 ) -> dict[str, RunView]:
-    """Roll independent harnesses concurrently, then record them in the caller's order.
+    """
+    Roll independent harnesses concurrently, then record them in the caller's order.
 
     The ledger is written after the pool drains, so a concurrent run records the same sequence
     of labels as a serial one.
+    并行执行 items 重多个 Harness 的 Rollout。
+    items = [
+    ("inv1", tree1),
+    ("dom1", tree2),
+    ("inv2", tree3),
+    ("dom2", tree4),
+    ]
     """
     out: dict[str, RunView] = {}
     if not items:
@@ -365,18 +434,38 @@ def run_parallel(
     propose_workers: int = PHASE_WIDTH,
     rollout_workers: int = PHASE_WIDTH,
 ) -> ModeResult:
-    """WIDTH: 2k iid candidates from shared evidence, then k INDEPENDENT compositions."""
+    """
+    WIDTH: 2k iid candidates from shared evidence, then k INDEPENDENT compositions.
+    从同一份初始证据中，独立生成 2k 个候选 Harness，再分别组合，生成 k 个最终 Harness。
+    """
+    # 初始化
     surface = adapter.substrate.surface()
     ledger = Ledger(mode="agg", task_id=task_id, k=k)
+    # 创建 Ledger
     for r in base:
         ledger.rollout(r.label)
+    # 把初始 Rollout 记录进去
     result = ModeResult(mode="agg", task_id=task_id, k=k, ledger=ledger)
     result.rollouts.update({r.label: r for r in base})
     ctx_dir = work_dir / "context"
     benchmark_prompts = resolve_prompts(adapter, task_id)
+    # 创建结果对象 把初始 Harness 写入工作目录。
     base_dir = harness_tree.write_tree(surface, base_tree, work_dir / "harnesses" / "base")
 
+    # 生成 2k 个独立改进方案
+    # 如果 k=2：
+    # specs = [
+    #     ("inv1", "INV", 1),
+    #     ("dom1", "DOM", 1),
+    #     ("inv2", "INV", 2),
+    #     ("dom2", "DOM", 2),
+    # ]
     specs = [(f"{d.lower()}{i}", d, i) for i in range(1, k + 1) for d in ("INV", "DOM")]
+
+    # fallback=base_tree
+    # rollouts=base
+    # harness_dir=base_dir
+    # 所有初始候选都是基于相同的 Base Harness 和 Base Rollouts 独立提出的。
     with ThreadPoolExecutor(max_workers=min(len(specs), propose_workers)) as pool_x:
         stages = list(
             pool_x.map(
@@ -400,6 +489,8 @@ def run_parallel(
     for stage in stages:
         result.stages.append(stage)
         result.trees[stage.label] = stage.tree
+
+    # 把刚才生成的 2k 个 Harness 全部执行一次。
     result.rollouts.update(
         _roll_many(
             adapter,
@@ -412,10 +503,19 @@ def run_parallel(
         )
     )
 
+    # 收集候选证据
+    # 将每个候选 Harness 的：
+    # - 名称。
+    # - Harness 路径。
+    # - Rollout 结果。
+    # 组合成一个候选池。
     pool_ev = [
         (stage.label, work_dir / "harnesses" / stage.label, result.rollouts.get(stage.label))
         for stage in stages
     ]
+
+    # 生成 k 个聚合 Harness
+    # agg1 和 agg2 都可以看到相同的候选池，但它们分别调用 Proposer 独立生成，不是 agg2 基于 agg1 继续修改。
     agg_specs = [f"agg{i}" for i in range(1, k + 1)]
     with ThreadPoolExecutor(max_workers=min(len(agg_specs), propose_workers)) as pool_x:
         aggs = list(
@@ -443,6 +543,8 @@ def run_parallel(
         result.stages.append(stage)
         result.trees[stage.label] = stage.tree
         result.finals.append(stage.label)
+
+    # 最终的 agg1、agg2 会再分别执行一次 Rollout。
     result.rollouts.update(
         _roll_many(
             adapter,
@@ -474,7 +576,11 @@ def run_sequential(
     propose_workers: int = 2,
     rollout_workers: int = PHASE_WIDTH,
 ) -> ModeResult:
-    """DEPTH: k nested passes over the same shared base evidence."""
+    """
+    DEPTH: k nested passes over the same shared base evidence.
+    顺序递归。
+    SEQ 的 Harness 会不断继承上一轮的改进，而不是每轮都从 Base Harness 重新开始。
+    """
     surface = adapter.substrate.surface()
     ledger = Ledger(mode="seq", task_id=task_id, k=k)
     for r in base:
@@ -484,14 +590,38 @@ def run_sequential(
     ctx_dir = work_dir / "context"
     benchmark_prompts = resolve_prompts(adapter, task_id)
 
+    # 初始化当前 Harness
+    # current_harness：当前正在使用的 Harness。
+    # history：之前所有候选 Harness 和 Rollout 的记录。
     current_harness = dict(base_tree)
     history: list[tuple[str, Path, RunView | None]] = []
+
+    # 递归循环
     for t in range(1, k + 1):
+        # 首先确定当前 Harness 的名称：
+        # 轮次	当前输入 Harness
+        # 第 1 轮	base
+        # 第 2 轮	c1
+        # 第 3 轮	c2
         current_label = f"c{t - 1}" if t > 1 else "base"
         current_dir = harness_tree.write_tree(
             surface, current_harness, work_dir / "harnesses" / current_label
         )
+
+        # 提出 INV 和 DOM 两个改进方案
+        # specs = [
+        #     (f"inv{t}", "INV"),
+        #     (f"dom{t}", "DOM")
+        # ]
         specs = [(f"inv{t}", "INV"), (f"dom{t}", "DOM")]
+
+        # fallback=current_harness
+        # harness_dir=current_dir
+        # pool=list(history)
+        # 与 AGG 不同：
+        # - fallback 是当前轮的 Harness。
+        # - Proposer 看到的是当前轮 Harness。
+        # - Proposer 还可以看到历史候选池。
         with ThreadPoolExecutor(max_workers=min(2, propose_workers)) as pool_x:
             stages = list(
                 pool_x.map(
@@ -526,6 +656,8 @@ def run_sequential(
         for stage in stages:
             result.stages.append(stage)
             result.trees[stage.label] = stage.tree
+
+        # 分别执行 INV 和 DOM 修改后的 Harness。
         result.rollouts.update(
             _roll_many(
                 adapter,
@@ -538,6 +670,7 @@ def run_sequential(
             )
         )
 
+        # 将历史候选和本轮候选合并。
         round_pool = list(history) + [
             (stage.label, work_dir / "harnesses" / stage.label, result.rollouts.get(stage.label))
             for stage in stages
@@ -549,6 +682,15 @@ def run_sequential(
             if k == 1
             else prompts.compose_round(benchmark_prompts, surface, t=t, k=k)
         )
+
+        # 它会让 Proposer 根据：
+        # 1. 当前 Harness。
+        # 2. 本轮 INV 改进方案。
+        # 3. 本轮 DOM 改进方案。
+        # 4. 历史所有候选 Harness。
+        # 5. 历史 Rollout 结果。
+        # 6. 历史改进决策。
+        # 生成一个新的组合 Harness。
         comp = _run_stage(
             label=ck,
             dim="COMPOSE",
@@ -567,6 +709,7 @@ def run_sequential(
         _record_sessions(ledger, [comp])
         result.stages.append(comp)
         result.trees[ck] = comp.tree
+        # 执行新的组合 Harness Rollout
         result.rollouts[ck] = _roll(adapter, ledger, task_id, ck, comp.tree, run_id_of, work_dir)
 
         history = round_pool + [(ck, work_dir / "harnesses" / ck, result.rollouts[ck])]
