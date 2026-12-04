@@ -5,18 +5,18 @@
 完整记录（JobBench `bookkeeping_accounting_and_auditing_clerks`，k=2，并行模式，执行器、改进器和
 评分模型都是混元 hy4-flash）。
 
-文中的行号对应提交 `90bd4d7`，代码改动后可能有偏移，以函数名为准。
+文中的行号对应提交 `6ae564d`（当前 HEAD），代码改动后可能有偏移，以函数名为准。
 
 ## 1. 两层递归
 
 | 论文概念 | 含义 | 代码 |
 |---|---|---|
-| 执行 harness H | 执行器运行时挂载的 c1..c8 组件树 | [`core/tree.py`](../harness2/core/tree.py)，布局由 `SurfaceSpec` 决定（[`tree.py:41`](../harness2/core/tree.py#L41)） |
+| 执行 harness H | 执行器运行时挂载的 c1..c8 组件树 | [`core/tree.py`](../harness2/core/tree.py)，布局由 `SurfaceSpec` 决定（`harness2/core/tree.py:49`） |
 | 任务级递归 | 针对当前任务改进 H：Propose → Probe → Compose | [`core/recursion.py`](../harness2/core/recursion.py) |
 | 改进 harness R | 指导改进器的经验库：被采纳的 harness + 经验 | [`core/library.py`](../harness2/core/library.py) |
-| harnessing 级递归 | 每个任务结束后反思并更新 R | [`selection.py:402`](../harness2/core/selection.py#L402) `reflect_adoption` + [`library.py:106`](../harness2/core/library.py#L106) `Library.add` |
+| harnessing 级递归 | 每个任务结束后反思并更新 R | `harness2/core/selection.py:402` `reflect_adoption` + `harness2/core/library.py:224` `Library.add` |
 
-**每个任务都从同一个初始 harness H0 出发**（[`schedule.py:671`](../harness2/core/schedule.py#L671)
+**每个任务都从同一个初始 harness H0 出发**（`harness2/core/schedule.py:671`
 读取 `adapter.base_harness()`），不会继承上一个任务的 harness。能跨任务传递的只有经验库：
 改进器可以读、可以复制其中的组件，但必须用当前任务的证据重新核实。
 
@@ -38,56 +38,84 @@ run_sweep                       多个领域并发
 
 | 步骤 | 位置 | 说明 |
 |---|---|---|
-| CLI 入口 | [`cli/run_sweep.py:131`](../harness2/cli/run_sweep.py#L131) `_main` → [`run_sweep.py:159`](../harness2/cli/run_sweep.py#L159) | 解析参数，调用 `schedule.run_sweep` |
-| 构建任务流 | [`schedule.py:804`](../harness2/core/schedule.py#L804) `task_stream`，[`schedule.py:130`](../harness2/core/schedule.py#L130) `stream_order` | 按种子打乱的 (领域, 任务) 顺序 |
-| 领域并发 | [`schedule.py:848`](../harness2/core/schedule.py#L848) `run_sweep`，[`schedule.py:880`](../harness2/core/schedule.py#L880) | 每个领域提交一个 `run_domain`，并发数由 `--workers` 决定 |
-| 领域内串行 | [`schedule.py:737`](../harness2/core/schedule.py#L737) `run_domain` | 每个模式一个 `Library`（[`:754`](../harness2/core/schedule.py#L754)）；执行第 i 个任务前用 `retain` 只保留前 i-1 个任务的条目（[`:769`](../harness2/core/schedule.py#L769)），保证不会看到"未来"任务 |
-| 单个任务 | [`schedule.py:619`](../harness2/core/schedule.py#L619) `run_task` | 见下文 |
-| 命名空间 | [`schedule.py:85`](../harness2/core/schedule.py#L85) `Namespace`，[`schedule.py:111`](../harness2/core/schedule.py#L111) `ns` | `<bench>-<substrate>-<mode><k>[-s<seed>][-<tag>]`，如 `jb-oc-agg2` |
+| CLI 入口 | `harness2/cli/run_sweep.py:131` `_main` → `harness2/cli/run_sweep.py:159` | 解析参数，调用 `schedule.run_sweep` |
+| 构建任务流 | `harness2/core/schedule.py:804` `task_stream`，`harness2/core/schedule.py:130` `stream_order` | 按种子打乱的 (领域, 任务) 顺序 |
+| 领域并发 | `harness2/core/schedule.py:848` `run_sweep`，`harness2/core/schedule.py:880` | 每个领域提交一个 `run_domain`，并发数由 `--workers` 决定 |
+| 领域内串行 | `harness2/core/schedule.py:737` `run_domain` | 每个模式一个 `Library`（`harness2/core/schedule.py:754`）；执行第 i 个任务前用 `retain` 只保留前 i-1 个任务的条目（`harness2/core/schedule.py:769`），保证不会看到"未来"任务 |
+| 单个任务 | `harness2/core/schedule.py:619` `run_task` | 见下文 |
+| 命名空间 | `harness2/core/schedule.py:85` `Namespace`，`harness2/core/schedule.py:111` `ns` | `<bench>-<substrate>-<mode><k>[-s<seed>][-<tag>]`，如 `jb-oc-agg2` |
 
 `run_task` 内部：
 
 | 步骤 | 位置 |
 |---|---|
-| 工作目录放在 `agg` 命名空间下 | [`schedule.py:659`](../harness2/core/schedule.py#L659) |
-| 断点续跑：已有 `summary.json` 且配置一致则跳过 | [`schedule.py:665`](../harness2/core/schedule.py#L665)，[`schedule.py:380`](../harness2/core/schedule.py#L380) `_resume` |
-| k 次参考执行 `base1..k` | [`schedule.py:673`](../harness2/core/schedule.py#L673)–[`679`](../harness2/core/schedule.py#L679) `_roll_bases` |
-| 所有 base 都没产出则整个任务失败 | [`schedule.py:683`](../harness2/core/schedule.py#L683) |
-| 逐个模式执行 | [`schedule.py:695`](../harness2/core/schedule.py#L695) → [`schedule.py:523`](../harness2/core/schedule.py#L523) `_run_one_mode` |
+| 工作目录放在 `agg` 命名空间下 | `harness2/core/schedule.py:659` |
+| 断点续跑：已有 `summary.json` 且配置一致则跳过 | `harness2/core/schedule.py:665`，`harness2/core/schedule.py:380` `_resume` |
+| k 次参考执行 `base1..k` | `harness2/core/schedule.py:673`–`harness2/core/schedule.py:679` `_roll_bases` |
+| 所有 base 都没产出则整个任务失败 | `harness2/core/schedule.py:683` |
+| 逐个模式执行 | `harness2/core/schedule.py:695` → `harness2/core/schedule.py:523` `_run_one_mode` |
 
 ## 3. 任务级递归：Propose → Probe → Compose
 
+### 3.0 两种提案：INV 和 DOM 有什么区别
+
+每一轮 Propose 都是**两个互不重叠的会话**在改同一份 `context/harness/`：k 个 INV、k 个 DOM
+（`harness2/core/recursion.py:463`，顺序模式在 `harness2/core/recursion.py:616`）。
+它们看到完全相同的证据（任务、base 轨迹、当前 harness、经验库），区别只在**分工**：
+
+| | INV（invariant） | DOM（domain） |
+|---|---|---|
+| 管什么 | 智能体**怎么干活**：流程、工具使用、收尾 | **从业者知道什么**：交付物结构、权威来源、领域规则 |
+| 典型落点 | `systemprompt.md` 的流程、`guardrails.md` 的操作规则、`tool_guidance.md`、`scripts/`、`sub_agents/` | `skills/`（默认）、`LongTermMEMORY.md` 的通用领域事实 |
+| 判断标准 | 换了题材也成立的流程改进 | 只在这个职业/这类工作里成立的知识（但不应只对当前这一个案子成立） |
+| 明确禁止 | 不写领域规则、必需章节、本案事实（adapt 模板 `harness2/core/prompts.py:347`，tts 模板 `harness2/core/prompts.py:516`） | 不诊断命令、重试、阅读顺序、输出路径、预算、脚本或 hook（adapt 模板 `harness2/core/prompts.py:372`，tts 模板 `harness2/core/prompts.py:542`） |
+
+文件里有更精确的分界线。tts（JobBench 用的就是它，`harness2/benchmarks/jobbench.py:146`）
+给 INV 的判断标准是一句话："如果你的编辑在题材变化后不再成立，它就属于对方"——
+`harness2/core/prompts.py:526` 附近。adapt pack 则在两个模板的末尾各写一段
+"另一个候选负责这部分，你只管自己的"。
+
+为什么要拆成两份？论文的说法是让 INV 修跨领域会复发的缺陷、DOM 修当前领域的知识缺口；拆开之后，
+Compose 阶段能分别知道"这条改动解决了流程问题"和"那条改动补上了领域知识"，归因比一个
+大杂烩提案清楚得多（论文表 3 的 `w/o scoping` 消融：两份泛化提案只损失了 2.9/3.7 分，但归因和合并的依据
+就没了）。
+
+> 实测（任务 1）：`inv1` 只动了 `guardrails.md` 和 `tool_guidance.md`；`inv2` 写流程、操作规则和一个
+> `scripts/verify_outputs.py`；`dom1`/`dom2` 写的是 `systemprompt.md` 的领域框架、`LongTermMEMORY.md`
+> 和全部 skill。没有任何一个越界。到 Compose 时，`agg1` 把 dom1/dom2 的 6 个 skill 合并、把
+> inv 的工具机制压到 3 条，两个维度的成果各自保留。
+
 ### 3.1 并行模式（论文 §2.2.2 Parallel Recursion）
 
-[`recursion.py:354`](../harness2/core/recursion.py#L354) `run_parallel`
+`harness2/core/recursion.py:423` `run_parallel`
 
 | 阶段 | 论文 | 位置 | 产出 |
 |---|---|---|---|
-| Propose | k 个 INV + k 个 DOM 候选，彼此独立 | [`recursion.py:379`](../harness2/core/recursion.py#L379)–[`398`](../harness2/core/recursion.py#L398) | `inv1, dom1, …, invk, domk` |
-| Probe | 每个候选在同一任务上跑 1 次 | [`recursion.py:404`](../harness2/core/recursion.py#L404) `_roll_many` | 2k 条轨迹 |
-| Compose | k 个独立组合会话，各自读取全部候选（pool） | [`recursion.py:415`](../harness2/core/recursion.py#L415)–[`438`](../harness2/core/recursion.py#L438) | `agg1..aggk` |
-| 执行最终结果 | 每个组合结果跑 1 次 | [`recursion.py:447`](../harness2/core/recursion.py#L447) | k 个最终候选 |
-| 预算校验 | R = 4k，P = 3k | [`recursion.py:459`](../harness2/core/recursion.py#L459)，[`ledger.py:26`](../harness2/core/ledger.py#L26)、[`:31`](../harness2/core/ledger.py#L31)、[`:89`](../harness2/core/ledger.py#L89) | |
+| Propose | k 个 INV + k 个 DOM 候选，彼此独立 | `harness2/core/recursion.py:463`–`harness2/core/recursion.py:487` | `inv1, dom1, …, invk, domk` |
+| Probe | 每个候选在同一任务上跑 1 次 | `harness2/core/recursion.py:495` `_roll_many` | 2k 条轨迹 |
+| Compose | k 个独立组合会话，各自读取全部候选（pool） | `harness2/core/recursion.py:512`–`harness2/core/recursion.py:539` | `agg1..aggk` |
+| 执行最终结果 | 每个组合结果跑 1 次 | `harness2/core/recursion.py:549` | k 个最终候选 |
+| 预算校验 | R = 4k，P = 3k | `harness2/core/recursion.py:561`，`harness2/core/ledger.py:26`、`harness2/core/ledger.py:31`、`harness2/core/ledger.py:89` | |
 
 > 实测（k=2）：`summary.json` 的 `ledger` 记录为 `R=8, expected_R=8, P=6, expected_P=6`，rollout
 > 顺序为 `base1, base2, inv1, dom1, inv2, dom2, agg1, agg2`。
 
 ### 3.2 顺序模式（论文 §2.2.2 Sequential Recursion）
 
-[`recursion.py:463`](../harness2/core/recursion.py#L463) `run_sequential`，主循环在 [`recursion.py:489`](../harness2/core/recursion.py#L489)：
+`harness2/core/recursion.py:565` `run_sequential`，主循环在 `harness2/core/recursion.py:600`：
 
-1. 第 t 轮的起点是 `c{t-1}`，第一轮是 `base`（[`:490`](../harness2/core/recursion.py#L490)）；
-2. 基于当前检查点提出 `inv{t}` / `dom{t}`（[`:494`](../harness2/core/recursion.py#L494)），并把之前所有轮次的历史作为 pool 一起提供；
-3. 每个候选跑 1 次，然后组合出检查点 `c{t}`（[`:545`](../harness2/core/recursion.py#L545)–[`568`](../harness2/core/recursion.py#L568)）并跑 1 次；
-4. `c{t}` 成为下一轮的起点（[`:572`](../harness2/core/recursion.py#L572)–[`573`](../harness2/core/recursion.py#L573)）。
+1. 第 t 轮的起点是 `c{t-1}`，第一轮是 `base`（`harness2/core/recursion.py:606`）；
+2. 基于当前检查点提出 `inv{t}` / `dom{t}`（`harness2/core/recursion.py:616`），并把之前所有轮次的历史作为 pool 一起提供；
+3. 每个候选跑 1 次，然后组合出检查点 `c{t}`（`harness2/core/recursion.py:678`–`harness2/core/recursion.py:710`）并跑 1 次；
+4. `c{t}` 成为下一轮的起点（`harness2/core/recursion.py:715`–`harness2/core/recursion.py:716`）。
 
-最终候选是 `c1..ck`（[`:575`](../harness2/core/recursion.py#L575)）。这里的检查点编号 `c1..ck` 和组件 c1..c8 无关。
+最终候选是 `c1..ck`（`harness2/core/recursion.py:718`）。这里的检查点编号 `c1..ck` 和组件 c1..c8 无关。
 
 ### 3.3 一个阶段内部：`_run_stage`
 
-提案、组合都走 [`recursion.py:141`](../harness2/core/recursion.py#L141) `_run_stage`：
+提案、组合都走 `harness2/core/recursion.py:179` `_run_stage`：
 
-1. **构建证据目录**：[`context.py:105`](../harness2/core/context.py#L105) `build`，落盘在
+1. **构建证据目录**：`harness2/core/context.py:105` `build`，落盘在
    `<task>/context/<label>/`。证据都以文件形式提供，不会为了塞进 prompt 而截断：
 
    ```
@@ -101,56 +129,63 @@ run_sweep                       多个领域并发
    decisions/<label>.md     各提案会话的 notes（仅组合阶段）
    ```
 
-   `MISSION.md` 由 [`context.py:521`](../harness2/core/context.py#L521) `mission` 生成，在会话工作区里
-   写入（[`proposer.py:245`](../harness2/core/proposer.py#L245)），不保存在 `context/<label>/` 下；
+   `MISSION.md` 由 `harness2/core/context.py:521` `mission` 生成，在会话工作区里
+   写入（`harness2/core/proposer.py:245`），不保存在 `context/<label>/` 下；
    完整的 mission、回复和元数据保存在审计目录 `runs/<bench>/adapt/_audit/<namespace>/`
-   （[`run_sweep.py:151`](../harness2/cli/run_sweep.py#L151)）。库目录只有在至少有一条
-   `EXPERIENCE.md` 时才会交给会话（[`library.py:79`](../harness2/core/library.py#L79) `context_dir`，
-   复制在 [`context.py:164`](../harness2/core/context.py#L164)）。
-2. **调用改进器会话**：[`recursion.py:189`](../harness2/core/recursion.py#L189)，即 [`proposer.py:117`](../harness2/core/proposer.py#L117) `Proposer.call`。通道有两种：OpenCode（[`proposer.py:244`](../harness2/core/proposer.py#L244)）和 Claude CLI（[`proposer.py:201`](../harness2/core/proposer.py#L201)）。会话直接修改 `context/harness/` 里的文件，改完的磁盘内容就是提案，没改动的文件自动继承。
-3. **校验**：[`recursion.py:114`](../harness2/core/recursion.py#L114) `_accept_tree`。依次执行：
-   - 通用校验 [`tree.py:336`](../harness2/core/tree.py#L336) `validate`，包括 skill 触发句（[`tree.py:267`](../harness2/core/tree.py#L267)）、脚本引用（[`tree.py:317`](../harness2/core/tree.py#L317)）、插件 hook（[`tree.py:216`](../harness2/core/tree.py#L216)）；
-   - 基准自己的 `adapter.validate_tree`（[`spec.py:242`](../harness2/core/spec.py#L242)）；
-   - 检查树中没有评分痕迹（[`context.py:493`](../harness2/core/context.py#L493)）。
-4. **重试与回退**：总共尝试 `STAGE_ATTEMPTS = 2` 次（[`recursion.py:36`](../harness2/core/recursion.py#L36)）。校验报错会原样附在下一次的 mission 后面；如果仍然失败，就沿用 `fallback`（并行模式是 base，顺序模式是当前检查点），并记录这次回退。
+   （`harness2/cli/run_sweep.py:151`）。库目录只有在至少有一条
+   `EXPERIENCE.md` 时才会交给会话（`harness2/core/library.py:161` `context_dir`，
+   复制在 `harness2/core/context.py:164`）。
+2. **调用改进器会话**：`harness2/core/recursion.py:241`，即 `harness2/core/proposer.py:117` `Proposer.call`。通道有两种：OpenCode（`harness2/core/proposer.py:244`）和 Claude CLI（`harness2/core/proposer.py:201`）。会话直接修改 `context/harness/` 里的文件，改完的磁盘内容就是提案，没改动的文件自动继承。
+3. **校验**：`harness2/core/recursion.py:149` `_accept_tree`。依次执行：
+   - 通用校验 `harness2/core/tree.py:441` `validate`，包括 skill 触发句（`harness2/core/tree.py:372`）、脚本引用（`harness2/core/tree.py:422`）、插件 hook（`harness2/core/tree.py:317`）；
+   - 基准自己的 `adapter.validate_tree`（`harness2/core/spec.py:242`）；
+   - 检查树中没有评分痕迹（`harness2/core/context.py:493`）。
+4. **重试与回退**：总共尝试 `STAGE_ATTEMPTS = 2` 次（`harness2/core/recursion.py:36`）。校验报错会原样附在下一次的 mission 后面；如果仍然失败，就沿用 `fallback`（并行模式是 base，顺序模式是当前检查点），并记录这次回退。
 
 > 实测：两个任务的 12 个阶段全部 `attempts: 1`，`fell_back` 和 `kept_base` 都为空，没有触发重试。
 
 所有 prompt 都在 [`core/prompts.py`](../harness2/core/prompts.py)：
 
-| 角色 | 论文 | 函数 |
-|---|---|---|
-| 提案（INV / DOM） | Prompt 1 / 2 | [`prompts.py:824`](../harness2/core/prompts.py#L824) `propose`，模板 [`:347`](../harness2/core/prompts.py#L347) `_INV_TEMPLATE`、[`:372`](../harness2/core/prompts.py#L372) `_DOM_TEMPLATE` |
-| 并行组合 | Prompt 3 | [`prompts.py:893`](../harness2/core/prompts.py#L893) `aggregate` |
-| 顺序组合 | Prompt 4 | [`prompts.py:964`](../harness2/core/prompts.py#L964) `compose_round` |
-| 最终选择 | Prompt 5 | [`prompts.py:1040`](../harness2/core/prompts.py#L1040) `select` |
-| 经验反思 | Prompt 6 | [`prompts.py:1105`](../harness2/core/prompts.py#L1105) `experience` |
+每个基准通过 `BenchPrompts.prompt_pack` 选一套措辞（`harness2/core/spec.py:103`）：
+`adapt` 是默认，`tts` 给 JobBench 用。两套的**结构和段落语义相同**，只是文字不同，行号也各有一套。
+
+| 角色 | 论文 | 构建函数 | 在 tts pack 下 | 共享段落 | 调用点 |
+|---|---|---|---|---|---|
+| 提案（INV / DOM） | Prompt 1 / 2 | `harness2/core/prompts.py:824` `propose`；INV 模板 `harness2/core/prompts.py:347` `_INV_TEMPLATE`、DOM 模板 `harness2/core/prompts.py:372` `_DOM_TEMPLATE` | `harness2/core/prompts.py:675` `_tts_propose`；`harness2/core/prompts.py:516` `_TTS_INV`、`harness2/core/prompts.py:542` `_TTS_DOM` | `ANSWER_FREE` `harness2/core/prompts.py:38`、`EVIDENCE_BOUNDARY` `harness2/core/prompts.py:56`、surface 表 `harness2/core/prompts.py:95` | 并行 `harness2/core/recursion.py:475`、顺序 `harness2/core/recursion.py:631` |
+| 并行组合 | Prompt 3 | `harness2/core/prompts.py:893` `aggregate` | `harness2/core/prompts.py:711` `_tts_aggregate` | 同上 | `harness2/core/recursion.py:526` |
+| 顺序组合 | Prompt 4 | `harness2/core/prompts.py:964` `compose_round` | 无独立 tts 版，k=1 时用 `aggregate`，否则用同一函数 | 同上 | `harness2/core/recursion.py:681`–`harness2/core/recursion.py:683` |
+| 最终选择 | Prompt 5 | `harness2/core/prompts.py:1040` `select` | `harness2/core/prompts.py:774` `_tts_select` | `POOL_*_SELECT` `harness2/core/prompts.py:66`、`EVIDENCE_BOUNDARY_SELECT` `harness2/core/prompts.py:86` | `harness2/core/selection.py:312` |
+| 经验反思 | Prompt 6 | `harness2/core/prompts.py:1105` `experience` | `_distil` 在 Prompt 6 后追加"WHAT HAPPENED"块 | `ANSWER_FREE` | `harness2/core/selection.py:468` |
+
+"禁词"检查作用于所有 pack：`BenchPrompts` 拒绝含 benchmark/evaluation/grader/rubric/score 的文本
+（`harness2/core/spec.py:121`），每个 prompt 结尾的 `ANSWER_FREE` 再对模型说一遍
+"上下文里没有评分标准"。
 
 ## 4. 选择与反思
 
-都在 [`schedule.py:523`](../harness2/core/schedule.py#L523) `_run_one_mode` 中依次调用。
+都在 `harness2/core/schedule.py:523` `_run_one_mode` 中依次调用。
 
 **选择**（论文 §2.2.2 Final Selection）
 
-- 候选池只包含 k 个最终候选（`agg1..k` 或 `c1..k`），不包含 base：[`selection.py:93`](../harness2/core/selection.py#L93) `selection_pool`。
-- k=1 时不调用选择器，直接交付：[`schedule.py:562`](../harness2/core/schedule.py#L562)，[`selection.py:360`](../harness2/core/selection.py#L360) `trivial_selection`。
-- k>1 时进行匿名盲选：[`selection.py:268`](../harness2/core/selection.py#L268) `run_selection`。候选被重命名为 A/B/…（[`:294`](../harness2/core/selection.py#L294)），只提供渲染后的交付物（[`:305`](../harness2/core/selection.py#L305)），从回复的 ```` ```choice ```` 代码块中解析结果（[`:33`](../harness2/core/selection.py#L33)）。
+- 候选池只包含 k 个最终候选（`agg1..k` 或 `c1..k`），不包含 base：`harness2/core/selection.py:93` `selection_pool`。
+- k=1 时不调用选择器，直接交付：`harness2/core/schedule.py:562`，`harness2/core/selection.py:360` `trivial_selection`。
+- k>1 时进行匿名盲选：`harness2/core/selection.py:268` `run_selection`。候选被重命名为 A/B/…（`harness2/core/selection.py:294`），只提供渲染后的交付物（`harness2/core/selection.py:305`），从回复的 ```` ```choice ```` 代码块中解析结果（`harness2/core/selection.py:33`）。
 
 **反思**（论文 §2.3）
 
-- [`selection.py:402`](../harness2/core/selection.py#L402) `reflect_adoption`：把所有候选、base harness、组合决策和 `adoption.json` 放进 `reflection/` 目录，再做一次泄漏检查（[`:444`](../harness2/core/selection.py#L444)–[`445`](../harness2/core/selection.py#L445)）。
+- `harness2/core/selection.py:402` `reflect_adoption`：把所有候选、base harness、组合决策和 `adoption.json` 放进 `reflection/` 目录，再做一次泄漏检查（`harness2/core/selection.py:444`–`harness2/core/selection.py:445`）。
   其中 `context/harness/` 是**被采纳的** harness，`base_harness/` 是 H0。
-- [`selection.py:454`](../harness2/core/selection.py#L454) `_distil` 把整个目录复制成 `<目录>.experience`（[`:477`](../harness2/core/selection.py#L477)）交给会话，让改进器对每个修改过的组件输出 `<edits>` 判定，并输出最多一条 `<experience>`（cue / lesson / evidence / confidence）。`<edits>` 写回原目录的 `edits.md`。
+- `harness2/core/selection.py:454` `_distil` 把整个目录复制成 `<目录>.experience`（`harness2/core/selection.py:477`）交给会话，让改进器对每个修改过的组件输出 `<edits>` 判定，并输出最多一条 `<experience>`（cue / lesson / evidence / confidence）。`<edits>` 写回原目录的 `edits.md`。
 
 > 注意：反思目录 `pool/<label>/harness.diff` 是相对 `context/harness/`（即被采纳的 harness）计算的
-> （[`context.py:306`](../harness2/core/context.py#L306)），不是相对 H0。所以被采纳候选自己的 diff
+> （`harness2/core/context.py:306`），不是相对 H0。所以被采纳候选自己的 diff
 > 一定为空。实测任务 2 的反思器据此写出"agg1 carried no edits at all (empty harness.diff)"，这句话的
 > 意思是"agg1 与自己相同"，而不是"agg1 没改 H0"。prompt 要求对比的是 `base_harness/`。
 
 **入库**
 
-- [`schedule.py:608`](../harness2/core/schedule.py#L608)：只有当解析出的 cue、lesson、evidence 都**非空**时（[`selection.py:500`](../harness2/core/selection.py#L500)，[`library.py:43`](../harness2/core/library.py#L43) `has_experience`）才写入经验库。反思器回复 `NO_ENTRY`、没有 `<experience>` 块或会话失败时，这个任务不留条目。
-- [`library.py:106`](../harness2/core/library.py#L106) `add` 保存被采纳的完整 harness 树和 `EXPERIENCE.md`，然后调用 [`library.py:154`](../harness2/core/library.py#L154) `rebuild_index` 重建 `INDEX.md`。
+- `harness2/core/schedule.py:608`：只有当解析出的 cue、lesson、evidence 都**非空**时（`harness2/core/selection.py:500`，`harness2/core/library.py:90` `has_experience`）才写入经验库。反思器回复 `NO_ENTRY`、没有 `<experience>` 块或会话失败时，这个任务不留条目。
+- `harness2/core/library.py:224` `add` 保存被采纳的完整 harness 树和 `EXPERIENCE.md`，然后调用 `harness2/core/library.py:328` `rebuild_index` 重建 `INDEX.md`。
 
 > 实测发现的问题：检查只看"非空"，不看内容。任务 1 的反思器（hy4-flash）把 Prompt 6 输出格式里的
 > 占位文本原样抄了回来——`cue: <the shape of situation this applies to>`、
@@ -161,7 +196,7 @@ run_sweep                       多个领域并发
 
 ## 5. 评分（独立于方法）
 
-`harness2-judge`（[`cli/judge.py:158`](../harness2/cli/judge.py#L158)）在运行结束后读取每个任务的 selection 记录，**只给被选中的那份交付物打分**，结果写到命名空间目录下的 `judged.json`。方法代码从不导入 [`core/judge.py`](../harness2/core/judge.py)，`RunView`（[`spec.py:177`](../harness2/core/spec.py#L177)）不带分数；面向改进器的文本中禁止出现评分相关词汇（[`spec.py:121`](../harness2/core/spec.py#L121)），答案文件由各基准的 `leak_globs` 隐藏（如 [`jobbench.py:518`](../harness2/benchmarks/jobbench.py#L518)），构建证据目录时也会检查（[`context.py:399`](../harness2/core/context.py#L399)）。评分失败记为 `None`，不计入分母。
+`harness2-judge`（`harness2/cli/judge.py:158`）在运行结束后读取每个任务的 selection 记录，**只给被选中的那份交付物打分**，结果写到命名空间目录下的 `judged.json`。方法代码从不导入 [`core/judge.py`](../harness2/core/judge.py)，`RunView`（`harness2/core/spec.py:177`）不带分数；面向改进器的文本中禁止出现评分相关词汇（`harness2/core/spec.py:121`），答案文件由各基准的 `leak_globs` 隐藏（如 `harness2/benchmarks/jobbench.py:518`），构建证据目录时也会检查（`harness2/core/context.py:399`）。评分失败记为 `None`，不计入分母。
 
 ## 6. 实测例子：JobBench bookkeeping 领域，两个任务，k=2 并行
 
@@ -195,7 +230,7 @@ runs/case-bkk/jb/
 
 `selection/agg2`、`reflection/agg2` 中的 `agg2` 是"模式 agg + k=2"（`f"{mode}{k}"`），不是阶段标签
 `agg2`。经验库根目录由 [`cli/_common.py`](../harness2/cli/_common.py) `library_root_for` 和
-[`library.py:215`](../harness2/core/library.py#L215) `root_for` 拼成 `<runs>/library/<bench>/k<k>-<substrate>/<mode>/<domain>/`，
+`harness2/core/library.py:424` `root_for` 拼成 `<runs>/library/<bench>/k<k>-<substrate>/<mode>/<domain>/`，
 所以路径里会出现两次 `jb`。
 
 ### 6.2 任务 1（经验库为空）
